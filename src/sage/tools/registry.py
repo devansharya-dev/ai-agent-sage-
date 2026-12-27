@@ -11,7 +11,16 @@ class ToolRegistry:
         "execute"
     }
 
-    def __init__(self, allowed_permissions=None):
+    APPROVAL_REQUIRED = {
+        "write",
+        "execute"
+    }
+
+    def __init__(
+        self,
+        allowed_permissions=None,
+        approval_manager=None
+    ):
 
         self.tools = {}
 
@@ -20,6 +29,8 @@ class ToolRegistry:
             if allowed_permissions is not None
             else {"read"}
         )
+
+        self.approval_manager = approval_manager
 
         invalid = self.allowed_permissions - self.VALID_PERMISSIONS
 
@@ -75,6 +86,9 @@ class ToolRegistry:
                 "name": name,
                 "description": tool["description"],
                 "permission": tool["permission"],
+                "approval_required": (
+                    tool["permission"] in self.APPROVAL_REQUIRED
+                ),
                 "parameters": parameters
             })
 
@@ -118,6 +132,24 @@ class ToolRegistry:
 
         self.validate(name, kwargs)
 
-        function = self.tools[name]["function"]
+        tool = self.tools[name]
+        permission = tool["permission"]
 
-        return function(**kwargs)
+        if permission in self.APPROVAL_REQUIRED:
+
+            if self.approval_manager is None:
+                raise PermissionError(
+                    "Approval Manager is not configured."
+                )
+
+            approved = self.approval_manager.request_approval(
+                tool_name=name,
+                arguments=kwargs
+            )
+
+            if not approved:
+                raise PermissionError(
+                    f"Human approval rejected for tool '{name}'."
+                )
+
+        return tool["function"](**kwargs)
