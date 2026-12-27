@@ -1,6 +1,7 @@
 
 import sys
 import os
+import importlib.util
 
 from pathlib import Path
 from importlib.metadata import packages_distributions
@@ -30,7 +31,6 @@ class DependencyAnalyzer:
         self.parser = CodeParser()
 
         self.stdlib_modules = sys.stdlib_module_names
-
         self.package_map = packages_distributions()
 
         self.source_roots = [
@@ -54,6 +54,26 @@ class DependencyAnalyzer:
 
         return False
 
+    def is_third_party(self, module_name: str) -> bool:
+
+        top_level = module_name.split(".")[0]
+
+        # Check installed distribution metadata
+        if top_level in self.package_map:
+            return True
+
+        # Fallback: check whether Python can locate the module
+        try:
+            module_spec = importlib.util.find_spec(top_level)
+
+            if module_spec is not None:
+                return True
+
+        except (ImportError, ModuleNotFoundError, ValueError):
+            pass
+
+        return False
+
     def classify_import(self, module_name: str) -> str:
 
         if not module_name:
@@ -67,7 +87,7 @@ class DependencyAnalyzer:
         if self.is_internal(module_name):
             return "internal"
 
-        if top_level in self.package_map:
+        if self.is_third_party(module_name):
             return "third_party"
 
         return "unknown"
