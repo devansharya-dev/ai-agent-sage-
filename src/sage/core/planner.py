@@ -3,20 +3,27 @@ import json
 
 from sage.llm.ollama_client import OllamaClient
 
-#decide what to do:
- 
+
 class Planner:
+
     def __init__(self, llm: OllamaClient):
         self.llm = llm
 
-    def create_plan(self, objective: str) -> list[dict]:
-        prompt = f"""
-You are the planning component of SAGE, an autonomous
-software engineering agent.
+    def create_plan(
+        self,
+        objective: str,
+        available_tools: list[dict]
+    ) -> list[dict]:
 
-Convert the following objective into clear, actionable steps.
+        prompt = f"""
+You are the planning component of SAGE.
 
 Objective: {objective}
+
+Available tools:
+{json.dumps(available_tools, indent=2)}
+
+Create sequential steps to achieve the objective.
 
 Return ONLY valid JSON in this format:
 
@@ -24,28 +31,47 @@ Return ONLY valid JSON in this format:
     "steps": [
         {{
             "step_id": 1,
-            "description": "Scan project files"
+            "description": "List project files",
+            "tool": "list_files",
+            "arguments": {{
+                "relative_path": "."
+            }}
         }}
     ]
 }}
 
 Rules:
-- Steps must be sequential.
-- Each step must describe one action.
-- Do not execute anything.
+- Use only tools from the available tools list.
+- Every step must specify a tool and arguments.
+- Do not invent tool names.
+- Arguments must match the tool's expected function parameters.
 - Return JSON only.
 """
 
         response = self.llm.generate(prompt)
-        
 
+        print("\nRAW PLANNER RESPONSE:")
+        print(repr(response))
+
+        # Remove Markdown code fences if present
+        response = response.strip()
+
+        if response.startswith("```"):
+            response = response.split("\n", 1)[1]
+
+        if response.endswith("```"):
+            response = response[:-3].strip()
+
+        # Parse JSON response
         try:
             data = json.loads(response)
+
         except json.JSONDecodeError as error:
             raise ValueError(
                 "Planner returned invalid JSON."
             ) from error
 
+        # Validate plan
         steps = data.get("steps")
 
         if not isinstance(steps, list) or not steps:

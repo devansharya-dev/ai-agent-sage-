@@ -1,14 +1,14 @@
-# they manages the execution of tasks (agent to agent)
-
 
 from sage.core.state import AgentState
 from sage.core.planner import Planner
+from sage.tools.registry import ToolRegistry
 
 
 class Orchestrator:
 
-    def __init__(self, planner: Planner):
+    def __init__(self, planner: Planner, registry: ToolRegistry):
         self.planner = planner
+        self.registry = registry
 
     def start_task(self, objective: str) -> AgentState:
 
@@ -20,15 +20,47 @@ class Orchestrator:
         state.update_status("planning")
 
         try:
-            plan = self.planner.create_plan(objective)
+            available_tools = self.registry.list_tools()
+
+            state.context["available_tools"] = available_tools
+
+            plan = self.planner.create_plan(
+                objective,
+                available_tools
+            )
 
             state.context["plan"] = plan
-            state.update_status("planned")
+            state.update_status("executing")
 
-            state.add_history(
-                action="plan_created",
-                details=plan
-            )
+            for step in plan:
+
+                tool_name = step["tool"]
+                arguments = step["arguments"]
+
+                state.current_step = step["description"]
+
+                result = self.registry.execute(
+                    tool_name,
+                    **arguments
+                )
+
+                state.context.setdefault("results", []).append({
+                    "step_id": step["step_id"],
+                    "tool": tool_name,
+                    "result": result
+                })
+
+                state.complete_step(step["description"])
+
+                state.add_history(
+                    action="tool_executed",
+                    details={
+                        "tool": tool_name,
+                        "result": result
+                    }
+                )
+
+            state.update_status("completed")
 
         except Exception as error:
             state.update_status("failed")
