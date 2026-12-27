@@ -292,12 +292,11 @@ SAGE aims to become an agent capable of understanding a software project, planni
 
 ---
 
-\<p align="center">
-&#x20; \<strong>SAGE\</strong>
-&#x20; \<br/>
-&#x20; From AI Assistance to Controlled Autonomous Software Engineering.
-\</p>
+---
 
-\<p align="center">
-&#x20; Built with Python, Ollama, and a focus on understanding how intelligent agents actually work.
-\</p>
+<p align="center">
+  <strong>Building the Future of Autonomous Software Engineering.</strong>
+  <br>
+  <sub>Local-first AI • Intelligent Agents • Human-Controlled Autonomy</sub>
+</p>
+
