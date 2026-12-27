@@ -1,8 +1,21 @@
+
 # SAGE — Autonomous Developer Intelligence Platform
 
-\<p align="center">   \<strong>A Local-First AI Agent for Intelligent Software Engineering\</strong>   \<br/>   Building towards controlled autonomous coding, codebase intelligence, and agent-driven development. \</p>
+<p align="center">
+  <strong>Think. Plan. Build. Evolve.</strong>
+  <br>
+  An AI-powered engineering agent designed to understand codebases,
+  reason through complex tasks, and automate software development
+  with human-controlled autonomy.
+</p>
 
-\<p align="center">   \<img src="[https://img.shields.io/badge/Python-3.10+-blue?logo=python&logoColor=white](https://img.shields.io/badge/Python-3.10+-blue?logo=python\&logoColor=white)" />   \<img src="[https://img.shields.io/badge/LLM-Ollama-black?logo=ollama](https://img.shields.io/badge/LLM-Ollama-black?logo=ollama)" />   \<img src="[https://img.shields.io/badge/Model-Qwen%202.5%20Coder-orange](https://img.shields.io/badge/Model-Qwen%202.5%20Coder-orange)" />   \<img src="[https://img.shields.io/badge/Status-Active%20Development-green](https://img.shields.io/badge/Status-Active%20Development-green)" />   \<img src="[https://img.shields.io/badge/License-TBD-lightgrey](https://img.shields.io/badge/License-TBD-lightgrey)" /> \</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.10+-blue?logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/LLM-Ollama-black?logo=ollama" alt="Ollama">
+  <img src="https://img.shields.io/badge/Model-Qwen%202.5%20Coder-orange" alt="Qwen 2.5 Coder">
+  <img src="https://img.shields.io/badge/Status-Active%20Development-green" alt="Active Development">
+</p>
+
 
 ---
 
