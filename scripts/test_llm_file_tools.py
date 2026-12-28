@@ -5,51 +5,49 @@ from sage.core.approval import ApprovalManager
 from sage.core.decision_engine import DecisionEngine
 from sage.core.orchestrator import Orchestrator
 from sage.llm.ollama_client import OllamaClient
+from sage.sandbox.manager import SandboxManager
 from sage.tools.filesystem import FilesystemTool
 from sage.tools.registry import ToolRegistry
 
 
-PROJECT_ROOT = r"D:\ai-agent"
+PROJECT_ROOT = Path(r"D:\ai-agent")
+SANDBOX_ROOT = Path(r"D:\sage-sandboxes")
 
-TARGET_FILE = "data/llm_created_by_sage.txt"
+TARGET_FILE = "data/sage_sandbox_created_demo.txt"
 
-CONTENT = """SAGE successfully created this file.
-This file was generated through an LLM-driven tool call.
-Human approval was required before writing.
-"""
+CONTENT = (
+    "SAGE created this file inside its sandbox.\n"
+    "The original project was not modified."
+)
 
 
-def main():
+def create_sandbox_registry(workspace_path: str):
 
-    print("\n===== SAGE LLM FILE MODIFICATION TEST =====")
+    filesystem = FilesystemTool(workspace_path)
 
-    # 1. Initialize filesystem
-    filesystem = FilesystemTool(PROJECT_ROOT)
-
-    # 2. Initialize tool registry with permissions
     registry = ToolRegistry(
         allowed_permissions={"read", "write"},
         approval_manager=ApprovalManager()
     )
 
-    # 3. Register filesystem tools
     registry.register(
         "list_files",
-        "List files inside a project directory.",
+        "List files inside a directory. "
+        "The path must point to a directory, not a file.",
         filesystem.list_files,
         permission="read"
     )
 
     registry.register(
         "read_file",
-        "Read a non-sensitive project file.",
+        "Read a non-sensitive file using its relative file path.",
         filesystem.read_file,
         permission="read"
     )
 
     registry.register(
         "create_file",
-        "Create a new file with the supplied content.",
+        "Create a new file using a relative file path and content.",
         filesystem.create_file,
         permission="write"
     )
@@ -61,73 +59,158 @@ def main():
         permission="write"
     )
 
-    # 4. Initialize LLM and decision engine
-    llm = OllamaClient()
-    decision_engine = DecisionEngine(llm)
+    return registry
 
-    # 5. Initialize orchestrator
-    orchestrator = Orchestrator(
-        decision_engine=decision_engine,
-        registry=registry
+
+def print_section(title):
+
+    print(f"\n{'=' * 10} {title} {'=' * 10}")
+
+
+def main():
+
+    print_section("SAGE SANDBOX INTEGRATION TEST")
+
+    # 1. Check original target.
+    original_file = PROJECT_ROOT / TARGET_FILE
+
+    print("Original target exists:", original_file.exists())
+
+    # 2. Initialize sandbox.
+    sandbox_manager = SandboxManager(
+        str(SANDBOX_ROOT)
     )
 
-    # 6. Define task
+    # 3. Initialize LLM.
+    llm = OllamaClient()
+
+    decision_engine = DecisionEngine(llm)
+
+    # 4. Initialize sandbox-enabled orchestrator.
+    orchestrator = Orchestrator(
+        decision_engine=decision_engine,
+        registry_factory=create_sandbox_registry,
+        sandbox_manager=sandbox_manager,
+        project_root=str(PROJECT_ROOT)
+    )
+
+    # 5. Define objective.
     objective = f"""
     Create a new file at {TARGET_FILE}.
 
-    The file must contain exactly this content:
+    Exact content:
 
     {CONTENT}
 
     Instructions:
-    - Use the create_file tool.
+    - Use create_file to create the file.
     - Do not use update_file.
-    - Do not overwrite an existing file.
-    - Do not claim success unless the tool confirms creation.
+    - Do not overwrite existing files.
+    - list_files accepts directories only.
+    - Do not pass a file path to list_files.
+    - If a tool returns an error, read the error and choose
+      a valid alternative action.
+    - Do not claim success without tool confirmation.
     """
 
-    # 7. Execute task
+    # 6. Execute.
     result = orchestrator.start_task(objective)
 
-    # 8. Display execution status
-    print("\n===== EXECUTION RESULT =====")
+    # 7. Execution status.
+    print_section("EXECUTION RESULT")
 
     print("Status:", result.status)
     print("Iterations:", result.iteration_count)
     print("Result:", result.result)
     print("Error:", result.error)
 
-    # 9. Display decisions
-    print("\n===== DECISION HISTORY =====")
+    # 8. Sandbox information.
+    workspace_path = result.context.get("sandbox_path")
+
+    print_section("SANDBOX")
+
+    print("Workspace:", workspace_path)
+
+    # 9. Decisions.
+    print_section("DECISION HISTORY")
 
     for decision in result.decisions:
         print(decision)
 
-    # 10. Display tool results
-    print("\n===== TOOL RESULTS =====")
+    # 10. Tool results.
+    print_section("TOOL RESULTS")
 
     for tool_result in result.tool_results:
         print(tool_result)
 
-    # 11. Verify actual file creation
-    created_file = Path(PROJECT_ROOT) / TARGET_FILE
+    # 11. Recoverable tool errors.
+    print_section("TOOL ERRORS")
 
-    print("\n===== FILE VERIFICATION =====")
+    for error in result.context.get("tool_errors", []):
+        print(error)
 
-    if created_file.exists():
+    # 12. Automatic validation.
+    print_section("AUTOMATIC VALIDATION")
 
-        actual_content = created_file.read_text(
-            encoding="utf-8"
-        )
+    validation = result.context.get("sandbox_validation")
 
-        print("File exists:", True)
-        print("Content matches:", actual_content == CONTENT)
-        print("\nActual content:")
-        print(actual_content)
+    if validation:
+
+        print("Valid:", validation["valid"])
+        print("Files checked:", validation["checked_count"])
+        print("Errors:", validation["error_count"])
+
+        for error in validation["errors"]:
+            print(error)
 
     else:
-        print("File exists:", False)
-        print("SAGE did not create the requested file.")
+        print("Validation was not executed.")
+
+    # 13. Change report.
+    print_section("DETECTED CHANGES")
+
+    changes = result.context.get("sandbox_changes", [])
+
+    for change in changes:
+        print(change)
+
+    # 14. Diff preview.
+    print_section("GENERATED DIFFS")
+
+    diffs = result.context.get("sandbox_diffs", [])
+
+    for item in diffs:
+
+        print("\nFile:", item["path"])
+        print("Status:", item["status"])
+        print(item["diff"])
+
+    # 15. Verify isolation.
+    print_section("ISOLATION VERIFICATION")
+
+    if workspace_path:
+
+        sandbox_file = Path(workspace_path) / TARGET_FILE
+
+        print("Sandbox file exists:", sandbox_file.exists())
+        print("Original file exists:", original_file.exists())
+
+        if sandbox_file.exists():
+
+            actual_content = sandbox_file.read_text(
+                encoding="utf-8"
+            )
+
+            print(
+                "Content matches:",
+                actual_content.strip() == CONTENT.strip()
+            )
+
+            print("\nActual content:")
+            print(actual_content)
+
+    else:
+        print("No sandbox workspace was created.")
 
 
 if __name__ == "__main__":
