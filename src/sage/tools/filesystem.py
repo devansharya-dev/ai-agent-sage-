@@ -37,15 +37,12 @@ class FilesystemTool:
 
         filename = file_path.name.lower()
 
-        # Explicitly allow the environment template
         if filename in self.SAFE_ENV_FILES:
             return False
 
-        # Block actual environment files
         if filename == ".env" or filename.startswith(".env."):
             return True
 
-        # Block private key and certificate files
         if file_path.suffix.lower() in self.SENSITIVE_EXTENSIONS:
             return True
 
@@ -100,14 +97,34 @@ class FilesystemTool:
                 "Parent directory does not exist."
             )
 
-        with file_path.open(
-            mode="x",
-            encoding="utf-8"
-        ) as file:
-
+        with file_path.open("x", encoding="utf-8") as file:
             file.write(content)
 
         return f"File created successfully: {relative_path}"
+
+    def update_file(
+        self,
+        relative_path: str,
+        content: str
+    ) -> str:
+
+        file_path = self._resolve_path(relative_path)
+
+        if self._is_sensitive_file(file_path):
+            raise PermissionError(
+                "Modifying sensitive files is forbidden."
+            )
+
+        if not file_path.exists():
+            raise FileNotFoundError(relative_path)
+
+        if not file_path.is_file():
+            raise IsADirectoryError(relative_path)
+
+        with file_path.open("w", encoding="utf-8") as file:
+            file.write(content)
+
+        return f"File updated successfully: {relative_path}"
 
     def get_project_structure(self) -> list[str]:
 

@@ -1,1 +1,1 @@
-Hello! SAGE created this file successfully.
+Updated through SAGE Tool Registry.
