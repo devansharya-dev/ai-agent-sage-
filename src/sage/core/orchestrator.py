@@ -17,25 +17,26 @@ class Orchestrator:
         registry: ToolRegistry = None,
         registry_factory=None,
         sandbox_manager=None,
-        project_root: str = None
+        project_root: str = None,
+        approval_manager=None,
     ):
-
         self.decision_engine = decision_engine
         self.registry = registry
         self.registry_factory = registry_factory
         self.sandbox_manager = sandbox_manager
         self.project_root = project_root
+        self.approval_manager = approval_manager
 
         sandbox_enabled = any([
             sandbox_manager is not None,
             registry_factory is not None,
-            project_root is not None
+            project_root is not None,
         ])
 
         if sandbox_enabled and not all([
             sandbox_manager,
             registry_factory,
-            project_root
+            project_root,
         ]):
             raise ValueError(
                 "Sandbox mode requires sandbox_manager, "
@@ -48,8 +49,11 @@ class Orchestrator:
         self.validator = SandboxValidator()
         self.patch_manager = PatchManager()
 
-    def _finalize_sandbox(self, state: AgentState):
-
+    def _finalize_sandbox(
+        self,
+        state: AgentState,
+        approval_manager,
+    ):
         workspace = state.context["sandbox_path"]
 
         # 1. Validate sandbox files.
@@ -65,13 +69,12 @@ class Orchestrator:
         print("Errors:", validation["error_count"])
 
         if not validation["valid"]:
-
             state.update_status("failed")
             state.error = "Sandbox validation failed."
 
             state.add_history(
                 action="sandbox_validation_failed",
-                details=validation["errors"]
+                details=validation["errors"],
             )
 
             return
@@ -79,7 +82,7 @@ class Orchestrator:
         # 2. Compare original and sandbox.
         changes = self.patch_manager.compare_projects(
             self.project_root,
-            workspace
+            workspace,
         )
 
         state.context["sandbox_changes"] = changes
@@ -88,17 +91,16 @@ class Orchestrator:
         diffs = []
 
         for change in changes:
-
             diff = self.patch_manager.generate_diff(
                 self.project_root,
                 workspace,
-                change["path"]
+                change["path"],
             )
 
             diffs.append({
                 "path": change["path"],
                 "status": change["status"],
-                "diff": diff
+                "diff": diff,
             })
 
         state.context["sandbox_diffs"] = diffs
@@ -109,7 +111,7 @@ class Orchestrator:
         for change in changes:
             print(
                 change["status"].upper(),
-                change["path"]
+                change["path"],
             )
 
         print("\n===== DIFF PREVIEW =====")
@@ -118,13 +120,64 @@ class Orchestrator:
             print(f"\n--- {item['path']} ---")
             print(item["diff"])
 
+        # 4. Nothing to apply.
+        if not changes:
+            result = {
+                "success": True,
+                "applied": [],
+                "rejected": [],
+                "backup_directory": None,
+            }
+
+            state.context["patch_application"] = result
+
+            state.add_history(
+                action="patch_application_completed",
+                details=result,
+            )
+
+            print("\nNo changes detected. Nothing to apply.")
+            return
+
+        # 5. Require an approval manager.
+        if approval_manager is None:
+            raise RuntimeError(
+                "Patch application requires an ApprovalManager."
+            )
+
+        # 6. Apply approved changes.
+        print("\n===== PATCH APPLICATION =====")
+        print(
+            "SAGE will request your approval for each changed file."
+        )
+
+        result = self.patch_manager.apply_changes(
+            original_path=self.project_root,
+            sandbox_path=workspace,
+            changes=changes,
+            approval_manager=approval_manager,
+        )
+
+        state.context["patch_application"] = result
+
+        state.add_history(
+            action="patch_application_completed",
+            details=result,
+        )
+
+        print("\n===== PATCH APPLICATION RESULT =====")
+        print("Success:", result["success"])
+        print("Applied:", result["applied"])
+        print("Rejected:", result["rejected"])
+        print("Backup directory:", result["backup_directory"])
+
     def start_task(self, objective: str) -> AgentState:
 
         task_id = uuid.uuid4().hex
 
         state = AgentState(
             task_id=task_id,
-            objective=objective
+            objective=objective,
         )
 
         state.update_status("running")
@@ -138,7 +191,7 @@ class Orchestrator:
 
                 workspace = self.sandbox_manager.create_workspace(
                     project_path=self.project_root,
-                    task_id=task_id
+                    task_id=task_id,
                 )
 
                 state.context["sandbox_path"] = str(workspace)
@@ -151,6 +204,16 @@ class Orchestrator:
             else:
                 active_registry = self.registry
 
+            # Resolve approval manager for patch application.
+            active_approval_manager = (
+                self.approval_manager
+                or getattr(
+                    active_registry,
+                    "approval_manager",
+                    None,
+                )
+            )
+
             available_tools = active_registry.list_tools()
 
             state.context["available_tools"] = available_tools
@@ -162,7 +225,7 @@ class Orchestrator:
 
                 decision = self.decision_engine.decide(
                     state,
-                    available_tools
+                    available_tools,
                 )
 
                 state.increment_iteration()
@@ -179,7 +242,7 @@ class Orchestrator:
 
                 action_key = (
                     tool_name,
-                    json.dumps(arguments, sort_keys=True)
+                    json.dumps(arguments, sort_keys=True),
                 )
 
                 # 4. Block repeated calls.
@@ -188,17 +251,23 @@ class Orchestrator:
                     blocked = {
                         "tool": tool_name,
                         "arguments": arguments,
-                        "reason": "This exact tool call was already attempted."
+                        "reason": (
+                            "This exact tool call was already attempted."
+                        ),
                     }
 
                     state.context["blocked_actions"].append(blocked)
 
                     state.add_history(
                         action="duplicate_action_blocked",
-                        details=blocked
+                        details=blocked,
                     )
 
-                    print("\nDUPLICATE ACTION BLOCKED:", blocked)
+                    print(
+                        "\nDUPLICATE ACTION BLOCKED:",
+                        blocked,
+                    )
+
                     continue
 
                 state.current_step = decision["description"]
@@ -211,22 +280,22 @@ class Orchestrator:
                     # 5. Validate and execute.
                     active_registry.validate(
                         tool_name,
-                        arguments
+                        arguments,
                     )
 
                     result = active_registry.execute(
                         tool_name,
-                        **arguments
+                        **arguments,
                     )
 
                     state.record_tool_result(
                         tool_name=tool_name,
                         arguments=arguments,
-                        result=result
+                        result=result,
                     )
 
                     state.complete_step(
-                        decision["description"]
+                        decision["description"],
                     )
 
                 except PermissionError:
@@ -238,13 +307,13 @@ class Orchestrator:
                     # 6. Give recoverable tool errors back to the LLM.
                     error_result = {
                         "success": False,
-                        "error": str(tool_error)
+                        "error": str(tool_error),
                     }
 
                     state.record_tool_result(
                         tool_name=tool_name,
                         arguments=arguments,
-                        result=error_result
+                        result=error_result,
                     )
 
                     state.context["tool_errors"].append(
@@ -256,13 +325,13 @@ class Orchestrator:
                         details={
                             "tool": tool_name,
                             "arguments": arguments,
-                            "error": str(tool_error)
-                        }
+                            "error": str(tool_error),
+                        },
                     )
 
                     print(
-                        "\nTOOL ERROR — RETURNING FEEDBACK TO LLM:",
-                        str(tool_error)
+                        "\nTOOL ERROR - RETURNING FEEDBACK TO LLM:",
+                        str(tool_error),
                     )
 
                     continue
@@ -272,12 +341,15 @@ class Orchestrator:
                 state.update_status("max_iterations_reached")
                 state.error = "Maximum iteration limit reached."
 
-            # 7. Validate and generate diffs after successful completion.
+            # 7. Validate, preview and apply sandbox changes.
             if (
                 state.status == "completed"
                 and self.sandbox_manager is not None
             ):
-                self._finalize_sandbox(state)
+                self._finalize_sandbox(
+                    state,
+                    active_approval_manager,
+                )
 
         except Exception as error:
 
@@ -286,7 +358,9 @@ class Orchestrator:
 
             state.add_history(
                 action="execution_failed",
-                details=str(error)
+                details=str(error),
             )
+
+            print("\nORCHESTRATOR ERROR:", str(error))
 
         return state

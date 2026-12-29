@@ -1,5 +1,6 @@
 
 from pathlib import Path
+import uuid
 
 from sage.core.approval import ApprovalManager
 from sage.core.decision_engine import DecisionEngine
@@ -13,7 +14,8 @@ from sage.tools.registry import ToolRegistry
 PROJECT_ROOT = Path(r"D:\ai-agent")
 SANDBOX_ROOT = Path(r"D:\sage-sandboxes")
 
-TARGET_FILE = "data/sage_sandbox_created_demo.txt"
+# A fresh target for every test run.
+TARGET_FILE = f"data/sage_test_{uuid.uuid4().hex[:8]}.txt"
 
 CONTENT = (
     "SAGE created this file inside its sandbox.\n"
@@ -27,43 +29,41 @@ def create_sandbox_registry(workspace_path: str):
 
     registry = ToolRegistry(
         allowed_permissions={"read", "write"},
-        approval_manager=ApprovalManager()
+        approval_manager=ApprovalManager(),
     )
 
     registry.register(
         "list_files",
-        "List files inside a directory. "
-        "The path must point to a directory, not a file.",
+        "List files inside a directory.",
         filesystem.list_files,
-        permission="read"
+        permission="read",
     )
 
     registry.register(
         "read_file",
-        "Read a non-sensitive file using its relative file path.",
+        "Read a non-sensitive file.",
         filesystem.read_file,
-        permission="read"
+        permission="read",
     )
 
     registry.register(
         "create_file",
-        "Create a new file using a relative file path and content.",
+        "Create a new file using relative path and content.",
         filesystem.create_file,
-        permission="write"
+        permission="write",
     )
 
     registry.register(
         "update_file",
-        "Replace the contents of an existing file.",
+        "Replace contents of an existing file.",
         filesystem.update_file,
-        permission="write"
+        permission="write",
     )
 
     return registry
 
 
 def print_section(title):
-
     print(f"\n{'=' * 10} {title} {'=' * 10}")
 
 
@@ -71,30 +71,30 @@ def main():
 
     print_section("SAGE SANDBOX INTEGRATION TEST")
 
-    # 1. Check original target.
     original_file = PROJECT_ROOT / TARGET_FILE
 
-    print("Original target exists:", original_file.exists())
+    print("Target:", TARGET_FILE)
+    print("Original exists before task:", original_file.exists())
 
-    # 2. Initialize sandbox.
+    if original_file.exists():
+        raise RuntimeError(
+            "Test target unexpectedly exists. Generate a new target."
+        )
+
     sandbox_manager = SandboxManager(
         str(SANDBOX_ROOT)
     )
 
-    # 3. Initialize LLM.
     llm = OllamaClient()
-
     decision_engine = DecisionEngine(llm)
 
-    # 4. Initialize sandbox-enabled orchestrator.
     orchestrator = Orchestrator(
         decision_engine=decision_engine,
         registry_factory=create_sandbox_registry,
         sandbox_manager=sandbox_manager,
-        project_root=str(PROJECT_ROOT)
+        project_root=str(PROJECT_ROOT),
     )
 
-    # 5. Define objective.
     objective = f"""
     Create a new file at {TARGET_FILE}.
 
@@ -103,20 +103,17 @@ def main():
     {CONTENT}
 
     Instructions:
-    - Use create_file to create the file.
+    - Use create_file.
     - Do not use update_file.
     - Do not overwrite existing files.
     - list_files accepts directories only.
     - Do not pass a file path to list_files.
-    - If a tool returns an error, read the error and choose
-      a valid alternative action.
+    - If a tool returns an error, read the error.
     - Do not claim success without tool confirmation.
     """
 
-    # 6. Execute.
     result = orchestrator.start_task(objective)
 
-    # 7. Execution status.
     print_section("EXECUTION RESULT")
 
     print("Status:", result.status)
@@ -124,93 +121,106 @@ def main():
     print("Result:", result.result)
     print("Error:", result.error)
 
-    # 8. Sandbox information.
     workspace_path = result.context.get("sandbox_path")
 
     print_section("SANDBOX")
 
     print("Workspace:", workspace_path)
 
-    # 9. Decisions.
     print_section("DECISION HISTORY")
 
     for decision in result.decisions:
         print(decision)
 
-    # 10. Tool results.
     print_section("TOOL RESULTS")
 
     for tool_result in result.tool_results:
         print(tool_result)
 
-    # 11. Recoverable tool errors.
     print_section("TOOL ERRORS")
 
     for error in result.context.get("tool_errors", []):
         print(error)
 
-    # 12. Automatic validation.
     print_section("AUTOMATIC VALIDATION")
 
     validation = result.context.get("sandbox_validation")
 
     if validation:
-
         print("Valid:", validation["valid"])
         print("Files checked:", validation["checked_count"])
         print("Errors:", validation["error_count"])
 
         for error in validation["errors"]:
             print(error)
-
     else:
         print("Validation was not executed.")
 
-    # 13. Change report.
     print_section("DETECTED CHANGES")
 
-    changes = result.context.get("sandbox_changes", [])
-
-    for change in changes:
+    for change in result.context.get("sandbox_changes", []):
         print(change)
 
-    # 14. Diff preview.
     print_section("GENERATED DIFFS")
 
-    diffs = result.context.get("sandbox_diffs", [])
-
-    for item in diffs:
-
+    for item in result.context.get("sandbox_diffs", []):
         print("\nFile:", item["path"])
         print("Status:", item["status"])
         print(item["diff"])
 
-    # 15. Verify isolation.
+    print_section("PATCH APPLICATION")
+
+    patch_result = result.context.get("patch_application")
+
+    if patch_result:
+        print("Success:", patch_result["success"])
+        print("Applied:", patch_result["applied"])
+        print("Rejected:", patch_result["rejected"])
+        print("Backup:", patch_result["backup_directory"])
+    else:
+        print("Patch application was not executed.")
+
     print_section("ISOLATION VERIFICATION")
 
-    if workspace_path:
+    if not workspace_path:
+        print("No sandbox workspace was created.")
+        return
 
-        sandbox_file = Path(workspace_path) / TARGET_FILE
+    sandbox_file = Path(workspace_path) / TARGET_FILE
 
-        print("Sandbox file exists:", sandbox_file.exists())
-        print("Original file exists:", original_file.exists())
+    print("Sandbox file exists:", sandbox_file.exists())
+    print("Original file exists:", original_file.exists())
 
-        if sandbox_file.exists():
+    if sandbox_file.exists():
+        actual_content = sandbox_file.read_text(
+            encoding="utf-8"
+        )
 
-            actual_content = sandbox_file.read_text(
-                encoding="utf-8"
-            )
+        print(
+            "Sandbox content matches:",
+            actual_content.strip() == CONTENT.strip(),
+        )
 
-            print(
-                "Content matches:",
-                actual_content.strip() == CONTENT.strip()
-            )
+    if result.status == "completed":
+        assert sandbox_file.exists()
+        assert original_file.exists()
 
-            print("\nActual content:")
-            print(actual_content)
+        assert original_file.read_text(
+            encoding="utf-8"
+        ).strip() == CONTENT.strip()
+
+        print("PASS: Approved patch exists in original project.")
+
+    elif result.status == "failed":
+        assert not original_file.exists()
+
+        if patch_result is None:
+            assert not sandbox_file.exists()
+
+        print("PASS: Rejected operation did not modify original.")
 
     else:
-        print("No sandbox workspace was created.")
+        print("INCOMPLETE: Task did not reach a final state.")
 
 
 if __name__ == "__main__":
