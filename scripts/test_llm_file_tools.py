@@ -156,6 +156,18 @@ def main():
     else:
         print("Validation was not executed.")
 
+    print_section("AUTOMATED TESTING")
+
+    test_results = result.context.get("test_results")
+
+    if test_results:
+        print("Success:", test_results.get("success"))
+        print("Skipped:", test_results.get("skipped", False))
+        print("Summary:", test_results.get("summary"))
+        print("Reason:", test_results.get("skip_reason", "N/A"))
+    else:
+        print("Automated testing was not executed.")
+
     print_section("DETECTED CHANGES")
 
     for change in result.context.get("sandbox_changes", []):
@@ -188,39 +200,84 @@ def main():
 
     sandbox_file = Path(workspace_path) / TARGET_FILE
 
-    print("Sandbox file exists:", sandbox_file.exists())
-    print("Original file exists:", original_file.exists())
+    sandbox_exists = sandbox_file.exists()
+    original_exists = original_file.exists()
 
-    if sandbox_file.exists():
+    print("Sandbox file exists:", sandbox_exists)
+    print("Original file exists:", original_exists)
+
+    content_matches = False
+
+    if sandbox_exists:
         actual_content = sandbox_file.read_text(
             encoding="utf-8"
         )
 
-        print(
-            "Sandbox content matches:",
-            actual_content.strip() == CONTENT.strip(),
+        content_matches = (
+            actual_content.strip() == CONTENT.strip()
         )
 
+        print("Sandbox content matches:", content_matches)
+
     if result.status == "completed":
-        assert sandbox_file.exists()
-        assert original_file.exists()
+
+        assert sandbox_exists, (
+            "Expected file to exist in sandbox."
+        )
+
+        assert original_exists, (
+            "Expected approved file to exist in original project."
+        )
+
+        assert content_matches, (
+            "Sandbox content does not match expected content."
+        )
 
         assert original_file.read_text(
             encoding="utf-8"
         ).strip() == CONTENT.strip()
 
-        print("PASS: Approved patch exists in original project.")
+        assert patch_result is not None
+        assert patch_result["success"] is True
+
+        print(
+            "PASS: Approved patch exists in original project."
+        )
 
     elif result.status == "failed":
-        assert not original_file.exists()
 
-        if patch_result is None:
-            assert not sandbox_file.exists()
+        assert not original_exists, (
+            "Original project was unexpectedly modified."
+        )
 
-        print("PASS: Rejected operation did not modify original.")
+        if sandbox_exists:
+            assert content_matches, (
+                "Sandbox file content is incorrect."
+            )
+
+            print(
+                "PASS: Sandbox changes exist, "
+                "but original project remains untouched."
+            )
+        else:
+            print(
+                "PASS: No sandbox file was created "
+                "and original project remains untouched."
+            )
+
+        if test_results and test_results.get("success") is False:
+            assert patch_result is None, (
+                "Patch application should be blocked after test failure."
+            )
+
+            print(
+                "PASS: Failed automated tests blocked patch application."
+            )
 
     else:
-        print("INCOMPLETE: Task did not reach a final state.")
+        raise AssertionError(
+            f"Unexpected task status: {result.status}"
+        )
 
 
 if __name__ == "__main__":
