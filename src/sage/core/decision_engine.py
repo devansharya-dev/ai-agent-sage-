@@ -2,12 +2,83 @@
 import json
 
 from sage.llm.ollama_client import OllamaClient
+from sage.codebase.context import CodebaseContext
 
 
 class DecisionEngine:
 
     def __init__(self, llm: OllamaClient):
         self.llm = llm
+
+    def _ensure_project_context(self, state):
+
+        existing_context = state.context.get("codebase_context")
+
+        if isinstance(existing_context, dict):
+            return existing_context
+
+        sandbox_path = state.context.get("sandbox_path")
+
+        if not sandbox_path:
+            return {}
+
+        print("\n===== BUILDING CODEBASE CONTEXT =====")
+
+        context_builder = CodebaseContext(sandbox_path)
+        project_context = context_builder.build()
+
+        state.context["codebase_context"] = project_context
+
+        print(
+            "Analyzed Python files:",
+            project_context["analysis"]["analyzed_python_files"],
+        )
+
+        print(
+            "Detected classes:",
+            project_context["analysis"]["total_classes"],
+        )
+
+        print(
+            "Detected functions:",
+            project_context["analysis"]["total_functions"],
+        )
+
+        return project_context
+
+    def _build_project_summary(self, project_context: dict) -> dict:
+
+        if not isinstance(project_context, dict):
+            return {}
+
+        project = project_context.get("project", {})
+        analysis = project_context.get("analysis", {})
+        dependencies = project_context.get("dependencies", {})
+        files = project_context.get("files", {})
+
+        file_summaries = []
+
+        for relative_path, details in files.items():
+
+            file_summaries.append({
+                "file": relative_path,
+                "classes": [
+                    item["qualified_name"]
+                    for item in details.get("classes", [])
+                ],
+                "functions": [
+                    item["qualified_name"]
+                    for item in details.get("functions", [])
+                ],
+                "dependencies": details.get("dependencies", {}),
+            })
+
+        return {
+            "project": project,
+            "analysis": analysis,
+            "dependencies": dependencies,
+            "files": file_summaries,
+        }
 
     def decide(self, state, available_tools: list[dict]) -> dict:
 
@@ -20,6 +91,12 @@ class DecisionEngine:
             "decision_feedback"
         )
 
+        project_context = self._ensure_project_context(state)
+
+        project_summary = self._build_project_summary(
+            project_context
+        )
+
         prompt = f"""
 You are the decision-making engine of SAGE.
 
@@ -28,6 +105,18 @@ using the available tools.
 
 OBJECTIVE:
 {state.objective}
+
+PROJECT CONTEXT:
+{json.dumps(project_summary, indent=2, default=str)}
+
+Use PROJECT CONTEXT to understand the repository before
+choosing actions.
+
+Project context is descriptive information, not permission
+to modify files. Use registered tools for all operations.
+
+If detailed information about a file is required, use an
+appropriate available tool to inspect that file.
 
 AVAILABLE TOOLS:
 {json.dumps(available_tools, indent=2, default=str)}
@@ -72,6 +161,9 @@ IMPORTANT DECISION RULES:
 12. FINISH only when the objective is satisfied.
 13. If the objective cannot be completed with available tools,
     do not falsely claim success.
+14. Use project context to identify relevant files and symbols.
+15. Do not assume a class or function exists without evidence
+    in project context or tool results.
 
 Choose exactly one action.
 
