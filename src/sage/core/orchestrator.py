@@ -55,11 +55,16 @@ class Orchestrator:
 
         self.max_consecutive_duplicates = 3
 
+    # ---------------------------------------------------------
+    # SANDBOX FINALIZATION
+    # ---------------------------------------------------------
+
     def _finalize_sandbox(
         self,
         state: AgentState,
         approval_manager,
     ):
+
         workspace = Path(state.context["sandbox_path"])
 
         # 1. Validate Python syntax.
@@ -75,6 +80,7 @@ class Orchestrator:
         print("Errors:", validation["error_count"])
 
         if not validation["valid"]:
+
             state.update_status("failed")
             state.error = "Sandbox validation failed."
 
@@ -82,12 +88,14 @@ class Orchestrator:
                 action="sandbox_validation_failed",
                 details=validation["errors"],
             )
+
             return
 
-        # 2. Run pytest if a tests directory exists.
+        # 2. Run automated tests if tests directory exists.
         tests_directory = workspace / "tests"
 
         if tests_directory.is_dir():
+
             print("\n===== AUTOMATED TESTING =====")
 
             test_result = self.test_runner.run_tests(
@@ -131,7 +139,9 @@ class Orchestrator:
             )
 
             if not test_result["success"]:
+
                 state.update_status("failed")
+
                 state.error = (
                     "Sandbox automated tests failed. "
                     "Patch application blocked."
@@ -145,9 +155,11 @@ class Orchestrator:
                 print(
                     "\nPATCH BLOCKED: Automated tests failed."
                 )
+
                 return
 
         else:
+
             state.context["test_results"] = {
                 "success": None,
                 "skipped": True,
@@ -163,7 +175,7 @@ class Orchestrator:
 
             print("\nNo tests directory found. Testing skipped.")
 
-        # 3. Compare original and sandbox.
+        # 3. Compare original project and sandbox.
         changes = self.patch_manager.compare_projects(
             self.project_root,
             str(workspace),
@@ -175,6 +187,7 @@ class Orchestrator:
         diffs = []
 
         for change in changes:
+
             diff = self.patch_manager.generate_diff(
                 self.project_root,
                 str(workspace),
@@ -206,6 +219,7 @@ class Orchestrator:
 
         # 5. Nothing to apply.
         if not changes:
+
             result = {
                 "success": True,
                 "applied": [],
@@ -221,10 +235,12 @@ class Orchestrator:
             )
 
             print("\nNo changes detected.")
+
             return
 
         # 6. Require human approval.
         if approval_manager is None:
+
             raise RuntimeError(
                 "Patch application requires an ApprovalManager."
             )
@@ -251,6 +267,93 @@ class Orchestrator:
         print("Applied:", result["applied"])
         print("Rejected:", result["rejected"])
         print("Backup:", result["backup_directory"])
+
+        # -----------------------------------------------------
+        # 7. DETERMINE FINAL TASK STATUS
+        # -----------------------------------------------------
+
+        applied = result.get("applied", [])
+        rejected = result.get("rejected", [])
+
+        if not result.get("success", False):
+
+            state.update_status("failed")
+
+            state.error = (
+                "Patch application did not complete successfully."
+            )
+
+            state.add_history(
+                action="patch_application_failed",
+                details=result,
+            )
+
+        elif rejected and not applied:
+
+            # Every proposed change was rejected.
+            state.update_status("approval_rejected")
+
+            state.error = (
+                "The sandbox work was completed, but the user "
+                "rejected all changes to the original project."
+            )
+
+            state.add_history(
+                action="patch_application_rejected",
+                details={
+                    "applied": applied,
+                    "rejected": rejected,
+                },
+            )
+
+            print(
+                "\nTASK STATUS: APPROVAL REJECTED. "
+                "Original project was not modified."
+            )
+
+        elif rejected and applied:
+
+            # Some changes were approved, others rejected.
+            state.update_status("partially_completed")
+
+            state.error = (
+                "Some sandbox changes were applied, but "
+                "other changes were rejected by the user."
+            )
+
+            state.add_history(
+                action="patch_application_partially_completed",
+                details={
+                    "applied": applied,
+                    "rejected": rejected,
+                },
+            )
+
+            print(
+                "\nTASK STATUS: PARTIALLY COMPLETED."
+            )
+
+        else:
+
+            # All proposed changes were approved and applied.
+            state.update_status("completed")
+
+            state.add_history(
+                action="patch_application_fully_completed",
+                details={
+                    "applied": applied,
+                    "rejected": rejected,
+                },
+            )
+
+            print(
+                "\nTASK STATUS: COMPLETED. "
+                "All approved changes were applied."
+            )
+
+    # ---------------------------------------------------------
+    # MAIN TASK EXECUTION
+    # ---------------------------------------------------------
 
     def start_task(self, objective: str) -> AgentState:
 
@@ -284,6 +387,7 @@ class Orchestrator:
                 )
 
             else:
+
                 active_registry = self.registry
 
             active_approval_manager = (
@@ -314,8 +418,10 @@ class Orchestrator:
                 state.record_decision(decision)
 
                 if decision["action"] == "FINISH":
+
                     state.result = decision["result"]
                     state.update_status("completed")
+
                     break
 
                 tool_name = decision["tool"]
@@ -376,6 +482,7 @@ class Orchestrator:
                     )
 
                     print("\nDUPLICATE ACTION BLOCKED:", blocked)
+
                     print(
                         "Consecutive duplicate attempts:",
                         consecutive_duplicates,
@@ -385,6 +492,7 @@ class Orchestrator:
                         consecutive_duplicates
                         >= self.max_consecutive_duplicates
                     ):
+
                         state.update_status("failed")
 
                         state.error = (
@@ -402,6 +510,7 @@ class Orchestrator:
                             "\nTASK STOPPED: LLM repeatedly selected "
                             "the same blocked action."
                         )
+
                         break
 
                     continue
@@ -415,6 +524,7 @@ class Orchestrator:
                 executed_actions.add(action_key)
 
                 try:
+
                     active_registry.validate(
                         tool_name,
                         arguments,
@@ -496,6 +606,7 @@ class Orchestrator:
                     continue
 
             else:
+
                 state.update_status("max_iterations_reached")
                 state.error = "Maximum iteration limit reached."
 
@@ -504,6 +615,7 @@ class Orchestrator:
                 state.status == "completed"
                 and self.sandbox_manager is not None
             ):
+
                 self._finalize_sandbox(
                     state,
                     active_approval_manager,
