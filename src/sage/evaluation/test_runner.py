@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 class TestRunner:
+    __test__ = False
 
     def __init__(self, default_timeout: int = 120):
         if default_timeout <= 0:

@@ -3,47 +3,50 @@ from sage.tools.registry import ToolRegistry
 from sage.core.approval import ApprovalManager
 
 
-def read_data():
-    print("READ TOOL EXECUTED")
-    return "Data read successfully."
+def test_read_and_approved_write(monkeypatch):
 
+    execution_log = []
 
-def write_data():
-    print("WRITE TOOL EXECUTED")
-    return "Data written successfully."
+    def read_data():
+        execution_log.append("read")
+        return "Data read successfully."
 
+    def write_data():
+        execution_log.append("write")
+        return "Data written successfully."
 
-approval = ApprovalManager()
+    monkeypatch.setattr(
+        "builtins.input",
+        lambda _: "y"
+    )
 
-registry = ToolRegistry(
-    allowed_permissions={"read", "write"},
-    approval_manager=approval
-)
+    approval = ApprovalManager()
 
-registry.register(
-    name="read_data",
-    description="Read data",
-    function=read_data,
-    permission="read"
-)
+    registry = ToolRegistry(
+        allowed_permissions={"read", "write"},
+        approval_manager=approval
+    )
 
-registry.register(
-    name="write_data",
-    description="Write data",
-    function=write_data,
-    permission="write"
-)
+    registry.register(
+        name="read_data",
+        description="Read data",
+        function=read_data,
+        permission="read"
+    )
 
+    registry.register(
+        name="write_data",
+        description="Write data",
+        function=write_data,
+        permission="write"
+    )
 
-print("\n--- READ TEST ---")
-print(registry.execute("read_data"))
+    read_result = registry.execute("read_data")
 
-print("\n--- WRITE TEST ---")
+    assert read_result == "Data read successfully."
+    assert execution_log == ["read"]
 
-try:
-    result = registry.execute("write_data")
-    print("RESULT:", result)
+    write_result = registry.execute("write_data")
 
-except PermissionError as error:
-    print("BLOCKED:", error)
-
+    assert write_result == "Data written successfully."
+    assert execution_log == ["read", "write"]

@@ -2,47 +2,112 @@
 from sage.tools.registry import ToolRegistry
 
 
-def read_data():
-    return "Data read successfully."
+class MockApprovalManager:
+
+    def __init__(self, approved=True):
+        self.approved = approved
+        self.requests = []
+
+    def request_approval(self, tool_name, arguments):
+
+        self.requests.append({
+            "tool": tool_name,
+            "arguments": arguments
+        })
+
+        return self.approved
 
 
-def write_data():
-    return "Data written successfully."
+def create_registry(approval_manager=None):
+
+    execution_log = []
+
+    def read_data():
+        execution_log.append("read")
+        return "Data read successfully."
+
+    def write_data():
+        execution_log.append("write")
+        return "Data written successfully."
+
+    registry = ToolRegistry(
+        allowed_permissions={"read"},
+        approval_manager=approval_manager
+    )
+
+    registry.register(
+        name="read_data",
+        description="Read data",
+        function=read_data,
+        permission="read"
+    )
+
+    registry.register(
+        name="write_data",
+        description="Write data",
+        function=write_data,
+        permission="write"
+    )
+
+    return registry, execution_log
 
 
-registry = ToolRegistry()
+def test_read_permission():
 
-registry.register(
-    name="read_data",
-    description="Read data",
-    function=read_data,
-    permission="read"
-)
+    registry, execution_log = create_registry()
 
-registry.register(
-    name="write_data",
-    description="Write data",
-    function=write_data,
-    permission="write"
-)
+    result = registry.execute("read_data")
+
+    assert result == "Data read successfully."
+    assert execution_log == ["read"]
 
 
-print("AVAILABLE TOOLS:")
-print(registry.list_tools())
+def test_write_without_permission():
 
-print("\nTEST 1: READ")
-print(registry.execute("read_data"))
+    approval = MockApprovalManager(approved=True)
 
-print("\nTEST 2: WRITE WITHOUT PERMISSION")
+    registry, execution_log = create_registry(approval)
 
-try:
-    print(registry.execute("write_data"))
+    try:
+        registry.execute("write_data")
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("Expected permission denial.")
 
-except PermissionError as error:
-    print(error)
+    assert execution_log == []
+    assert approval.requests == []
 
-print("\nTEST 3: GRANT WRITE PERMISSION")
 
-registry.grant_permission("write")
+def test_write_after_permission_and_approval():
 
-print(registry.execute("write_data"))
+    approval = MockApprovalManager(approved=True)
+
+    registry, execution_log = create_registry(approval)
+
+    registry.grant_permission("write")
+
+    result = registry.execute("write_data")
+
+    assert result == "Data written successfully."
+    assert execution_log == ["write"]
+    assert len(approval.requests) == 1
+
+
+def test_write_rejected_by_approval():
+
+    approval = MockApprovalManager(approved=False)
+
+    registry, execution_log = create_registry(approval)
+
+    registry.grant_permission("write")
+
+    try:
+        registry.execute("write_data")
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("Expected approval rejection.")
+
+    assert execution_log == []
+    assert len(approval.requests) == 1
