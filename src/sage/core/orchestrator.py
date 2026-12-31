@@ -12,6 +12,7 @@ from sage.evaluation.test_runner import TestRunner
 from sage.evaluation.quality_checker import QualityChecker
 from sage.evaluation.metrics import Metrics
 from sage.agents.evaluator import Evaluator
+from sage.sandbox.proposal_executor import ProposalExecutor
 
 
 class Orchestrator:
@@ -28,6 +29,8 @@ class Orchestrator:
         quality_checker=None,
         metrics=None,
         evaluator=None,
+        developer_agent=None,
+        proposal_executor_factory=None,
     ):
         self.decision_engine = decision_engine
         self.registry = registry
@@ -35,6 +38,10 @@ class Orchestrator:
         self.sandbox_manager = sandbox_manager
         self.project_root = project_root
         self.approval_manager = approval_manager
+        self.developer_agent = developer_agent
+        self.proposal_executor_factory = (
+            proposal_executor_factory or ProposalExecutor
+        )
 
         sandbox_enabled = any([
             sandbox_manager is not None,
@@ -54,6 +61,22 @@ class Orchestrator:
 
         if not sandbox_enabled and registry is None:
             raise ValueError("A registry is required.")
+
+        if developer_agent is not None and not sandbox_enabled:
+            raise ValueError(
+                "DeveloperAgent mode requires sandbox mode. "
+                "Configure sandbox_manager, registry_factory and project_root."
+            )
+
+        if developer_agent is not None and not callable(
+            getattr(developer_agent, "generate_implementation", None)
+        ):
+            raise TypeError(
+                "developer_agent must provide generate_implementation()."
+            )
+
+        if not callable(self.proposal_executor_factory):
+            raise TypeError("proposal_executor_factory must be callable.")
 
         self.validator = SandboxValidator()
         self.patch_manager = PatchManager()
@@ -423,6 +446,95 @@ class Orchestrator:
             )
 
     # ---------------------------------------------------------
+    # DEVELOPER AGENT WORKFLOW
+    # ---------------------------------------------------------
+
+    def _run_developer_workflow(
+        self,
+        state: AgentState,
+    ):
+        """Generate and apply a validated implementation proposal in sandbox."""
+
+        workspace = Path(state.context["sandbox_path"])
+        state.current_step = "Build relevant project context"
+
+        # Use DecisionEngine's public context API. Retrieval remains
+        # centralized in DecisionEngine rather than duplicated here.
+        developer_context = self.decision_engine.build_developer_context(
+            state
+        )
+        project_summary = developer_context["project_summary"]
+        relevant_files = developer_context["relevant_files"]
+        retrieval = developer_context["retrieval"]
+
+        state.context["developer_context"] = {
+            "project_summary": project_summary,
+            "relevant_file_count": len(relevant_files),
+            "retrieval": retrieval,
+        }
+        state.add_history(
+            action="developer_context_built",
+            details=state.context["developer_context"],
+        )
+
+        state.current_step = "Generate implementation proposal"
+        proposal = self.developer_agent.generate_implementation(
+            objective=state.objective,
+            project_context=project_summary,
+            relevant_files=relevant_files,
+        )
+        state.increment_iteration()
+        state.context["developer_proposal"] = proposal
+        state.add_history(
+            action="developer_proposal_generated",
+            details={
+                "status": proposal.get("status"),
+                "summary": proposal.get("summary"),
+                "change_count": len(proposal.get("changes", [])),
+                "warnings": proposal.get("warnings", []),
+            },
+        )
+
+        if proposal["status"] == "needs_clarification":
+            state.result = proposal.get(
+                "summary",
+                "DeveloperAgent needs clarification before implementation.",
+            )
+            state.update_status("needs_clarification")
+            state.add_history(
+                action="developer_clarification_required",
+                details={
+                    "summary": state.result,
+                    "reasoning": proposal.get("reasoning", ""),
+                },
+            )
+            return
+
+        state.current_step = "Apply proposal inside sandbox"
+        proposal_executor = self.proposal_executor_factory(str(workspace))
+        execution_result = proposal_executor.execute(proposal)
+        state.context["proposal_execution"] = execution_result
+        state.add_history(
+            action="developer_proposal_execution_completed",
+            details=execution_result,
+        )
+
+        if not execution_result.get("success", False):
+            state.update_status("failed")
+            state.error = execution_result.get(
+                "message",
+                "Developer proposal could not be applied to the sandbox.",
+            )
+            return
+
+        state.result = proposal.get(
+            "summary",
+            "Implementation proposal applied to the sandbox.",
+        )
+        state.complete_step("Developer proposal applied to sandbox")
+        state.update_status("completed")
+
+    # ---------------------------------------------------------
     # MAIN TASK EXECUTION
     # ---------------------------------------------------------
 
@@ -476,6 +588,19 @@ class Orchestrator:
             state.context["blocked_actions"] = []
             state.context["tool_errors"] = []
             state.context["decision_feedback"] = None
+
+            # DeveloperAgent is an alternate implementation path. The legacy
+            # dynamic tool loop remains unchanged when it is not configured.
+            if self.developer_agent is not None:
+                self._run_developer_workflow(state)
+
+                if state.status == "completed":
+                    self._finalize_sandbox(
+                        state,
+                        active_approval_manager,
+                    )
+
+                return state
 
             # 3. Dynamic decision loop.
             while state.iteration_count < state.max_iterations:

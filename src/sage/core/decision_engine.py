@@ -1,4 +1,3 @@
-
 import json
 
 from sage.llm.ollama_client import OllamaClient
@@ -218,6 +217,46 @@ class DecisionEngine:
             "project": project_context.get("project", {}),
             "analysis": project_context.get("analysis", {}),
             "dependencies": project_context.get("dependencies", {}),
+        }
+
+    # ---------------------------------------------------------
+    # PUBLIC DEVELOPER CONTEXT API
+    # ---------------------------------------------------------
+
+    def build_developer_context(self, state) -> dict:
+        """
+        Build a bounded project context for DeveloperAgent.
+
+        Reuses the existing retrieval pipeline while bypassing the legacy
+        create_file shortcut, because DeveloperAgent benefits from context
+        even when the task creates a new file.
+        """
+        if not hasattr(state, "context") or not isinstance(state.context, dict):
+            raise TypeError("state must provide a context dictionary.")
+
+        if not isinstance(getattr(state, "objective", None), str):
+            raise TypeError("state must provide a string objective.")
+
+        project_context = self._ensure_project_context(state)
+        relevant_context = self._build_relevant_context(
+            state,
+            project_context,
+            available_tools=[],
+        )
+        project_summary = self._build_project_summary(project_context)
+
+        return {
+            "project_summary": project_summary,
+            "relevant_files": relevant_context.get("files", []),
+            "retrieval": {
+                "file_count": relevant_context.get("file_count", 0),
+                "total_tokens": relevant_context.get("total_tokens", 0),
+                "max_tokens": relevant_context.get("max_tokens", 0),
+                "remaining_tokens": relevant_context.get(
+                    "remaining_tokens", 0
+                ),
+                "skipped_files": relevant_context.get("skipped_files", []),
+            },
         }
 
     # ---------------------------------------------------------
