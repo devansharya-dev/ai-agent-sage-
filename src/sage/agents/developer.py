@@ -193,6 +193,35 @@ class DeveloperAgent:
 
         return self._validate_proposal(proposal)
 
+    def improve_implementation(
+        self,
+        objective: str,
+        previous_proposal: dict,
+        test_results: dict,
+        quality_results: dict,
+        project_context: dict | None = None,
+        relevant_files: list | None = None,
+    ) -> dict:
+        """
+        Generate a corrected implementation using previous evaluation
+        feedback. The returned proposal is validated before use.
+        """
+
+        prompt = self.prompts.build_improvement_prompt(
+            objective=objective,
+            previous_proposal=previous_proposal,
+            test_results=test_results,
+            quality_results=quality_results,
+            project_context=project_context,
+            relevant_files=relevant_files,
+        )
+
+        response = self.llm.generate(prompt)
+
+        proposal = self._parse_response(response)
+
+        return self._validate_proposal(proposal)
+
     def review_code(
         self,
         objective: str,
