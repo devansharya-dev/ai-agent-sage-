@@ -1,5 +1,5 @@
-
 import json
+import time
 import uuid
 from pathlib import Path
 
@@ -9,6 +9,9 @@ from sage.tools.registry import ToolRegistry
 from sage.sandbox.validator import SandboxValidator
 from sage.sandbox.patch_manager import PatchManager
 from sage.evaluation.test_runner import TestRunner
+from sage.evaluation.quality_checker import QualityChecker
+from sage.evaluation.metrics import Metrics
+from sage.agents.evaluator import Evaluator
 
 
 class Orchestrator:
@@ -22,6 +25,9 @@ class Orchestrator:
         project_root: str = None,
         approval_manager=None,
         test_runner=None,
+        quality_checker=None,
+        metrics=None,
+        evaluator=None,
     ):
         self.decision_engine = decision_engine
         self.registry = registry
@@ -52,6 +58,9 @@ class Orchestrator:
         self.validator = SandboxValidator()
         self.patch_manager = PatchManager()
         self.test_runner = test_runner or TestRunner()
+        self.quality_checker = quality_checker or QualityChecker()
+        self.metrics = metrics or Metrics()
+        self.evaluator = evaluator or Evaluator()
 
         self.max_consecutive_duplicates = 3
 
@@ -65,9 +74,10 @@ class Orchestrator:
         approval_manager,
     ):
 
+        evaluation_started = time.perf_counter()
         workspace = Path(state.context["sandbox_path"])
 
-        # 1. Validate Python syntax.
+        # 1. Validate Python syntax and workspace structure.
         validation = self.validator.validate_workspace(
             str(workspace)
         )
@@ -80,7 +90,6 @@ class Orchestrator:
         print("Errors:", validation["error_count"])
 
         if not validation["valid"]:
-
             state.update_status("failed")
             state.error = "Sandbox validation failed."
 
@@ -88,14 +97,12 @@ class Orchestrator:
                 action="sandbox_validation_failed",
                 details=validation["errors"],
             )
-
             return
 
-        # 2. Run automated tests if tests directory exists.
+        # 2. Run automated tests when a tests directory exists.
         tests_directory = workspace / "tests"
 
         if tests_directory.is_dir():
-
             print("\n===== AUTOMATED TESTING =====")
 
             test_result = self.test_runner.run_tests(
@@ -104,7 +111,6 @@ class Orchestrator:
             )
 
             state.context["test_results"] = test_result
-
             summary = test_result["summary"]
 
             print("Success:", test_result["success"])
@@ -113,7 +119,7 @@ class Orchestrator:
             print("Passed:", summary["passed"])
             print("Failed:", summary["failed"])
             print("Skipped tests:", summary["skipped"])
-            print("Errors:", summary["error"])
+            print("Errors:", summary.get("error", summary.get("errors", 0)))
 
             if test_result.get("skip_reason"):
                 print("Skip reason:", test_result["skip_reason"])
@@ -121,11 +127,11 @@ class Orchestrator:
             if test_result.get("timed_out"):
                 print("Timeout:", test_result.get("error"))
 
-            if test_result["stdout"]:
+            if test_result.get("stdout"):
                 print("\nTEST OUTPUT:")
                 print(test_result["stdout"])
 
-            if test_result["stderr"]:
+            if test_result.get("stderr"):
                 print("\nTEST ERRORS:")
                 print(test_result["stderr"])
 
@@ -138,29 +144,8 @@ class Orchestrator:
                 },
             )
 
-            if not test_result["success"]:
-
-                state.update_status("failed")
-
-                state.error = (
-                    "Sandbox automated tests failed. "
-                    "Patch application blocked."
-                )
-
-                state.add_history(
-                    action="patch_application_blocked",
-                    details="Automated tests did not pass.",
-                )
-
-                print(
-                    "\nPATCH BLOCKED: Automated tests failed."
-                )
-
-                return
-
         else:
-
-            state.context["test_results"] = {
+            test_result = {
                 "success": None,
                 "skipped": True,
                 "skip_reason": "No tests directory found.",
@@ -173,9 +158,117 @@ class Orchestrator:
                 },
             }
 
+            state.context["test_results"] = test_result
             print("\nNo tests directory found. Testing skipped.")
 
-        # 3. Compare original project and sandbox.
+        # 3. Inspect code quality in the sandbox.
+        print("\n===== CODE QUALITY INSPECTION =====")
+
+        quality_result = self.quality_checker.inspect_project(
+            str(workspace)
+        )
+
+        state.context["quality_results"] = quality_result
+        quality_summary = quality_result["summary"]
+
+        print("Success:", quality_result["success"])
+        print("Files checked:", quality_summary["files_checked"])
+        print("Files failed:", quality_summary["files_failed"])
+        print("Errors:", quality_summary["errors"])
+        print("Warnings:", quality_summary["warnings"])
+        print("Info:", quality_summary["info"])
+
+        # A missing tests directory is excluded from aggregate test metrics.
+        metrics_test_result = (
+            test_result
+            if test_result["success"] is not None
+            else None
+        )
+
+        evaluation_metrics = self.metrics.calculate(
+            test_result=metrics_test_result,
+            quality_result=quality_result,
+            execution_time=time.perf_counter() - evaluation_started,
+        )
+
+        state.context["evaluation_metrics"] = evaluation_metrics
+
+        state.add_history(
+            action="sandbox_evaluation_completed",
+            details=evaluation_metrics,
+        )
+
+        print("\n===== EVALUATION METRICS =====")
+        print(evaluation_metrics)
+
+        # 4. Run the Evaluator. TestRunner currently reports its error
+        # count as 'error'; normalize it to the Evaluator's 'errors' key.
+        normalized_test_results = dict(test_result)
+        normalized_test_summary = dict(test_result["summary"])
+        normalized_test_summary["errors"] = normalized_test_summary.get(
+            "errors",
+            normalized_test_summary.get("error", 0),
+        )
+        normalized_test_results["summary"] = normalized_test_summary
+
+        evaluation_decision = self.evaluator.evaluate(
+            test_results=normalized_test_results,
+            quality_results=quality_result,
+            metrics=evaluation_metrics,
+        )
+
+        state.context["evaluation_decision"] = evaluation_decision
+
+        state.add_history(
+            action="evaluator_decision_completed",
+            details=evaluation_decision,
+        )
+
+        print("\n===== EVALUATOR DECISION =====")
+        print("Decision:", evaluation_decision["decision"])
+        print("Confidence:", evaluation_decision["confidence"])
+
+        for reason in evaluation_decision["reasons"]:
+            print("Reason:", reason)
+
+        if evaluation_decision["recommendations"]:
+            print("Recommendations:")
+            for recommendation in evaluation_decision["recommendations"]:
+                print("-", recommendation)
+
+        # Only ACCEPT may proceed to diff generation and human approval.
+        # REVIEW is a distinct status because evidence is insufficient.
+        if evaluation_decision["decision"] != "ACCEPT":
+            decision = evaluation_decision["decision"]
+
+            if decision == "REVIEW":
+                state.update_status("review_required")
+                state.error = (
+                    "Evaluator requires manual review. "
+                    "Patch application blocked."
+                )
+            else:
+                state.update_status("failed")
+                state.error = (
+                    f"Evaluator decision was {decision}. "
+                    "Patch application blocked."
+                )
+
+            state.add_history(
+                action="patch_application_blocked",
+                details={
+                    "evaluator_decision": decision,
+                    "evaluation_reasons": evaluation_decision["reasons"],
+                    "evaluation_evidence": evaluation_decision["evidence"],
+                },
+            )
+
+            print(
+                f"\nPATCH BLOCKED: Evaluator returned {decision}."
+            )
+            return
+
+        # 5. Compare original project and sandbox.
         changes = self.patch_manager.compare_projects(
             self.project_root,
             str(workspace),
@@ -183,11 +276,10 @@ class Orchestrator:
 
         state.context["sandbox_changes"] = changes
 
-        # 4. Generate diffs.
+        # 6. Generate diffs.
         diffs = []
 
         for change in changes:
-
             diff = self.patch_manager.generate_diff(
                 self.project_root,
                 str(workspace),
@@ -206,10 +298,7 @@ class Orchestrator:
         print("Total changes:", len(changes))
 
         for change in changes:
-            print(
-                change["status"].upper(),
-                change["path"],
-            )
+            print(change["status"].upper(), change["path"])
 
         print("\n===== DIFF PREVIEW =====")
 
@@ -217,9 +306,8 @@ class Orchestrator:
             print(f"\n--- {item['path']} ---")
             print(item["diff"])
 
-        # 5. Nothing to apply.
+        # 7. Nothing to apply.
         if not changes:
-
             result = {
                 "success": True,
                 "applied": [],
@@ -235,12 +323,10 @@ class Orchestrator:
             )
 
             print("\nNo changes detected.")
-
             return
 
-        # 6. Require human approval.
+        # 8. Require human approval. Evaluator ACCEPT is not approval.
         if approval_manager is None:
-
             raise RuntimeError(
                 "Patch application requires an ApprovalManager."
             )
@@ -268,17 +354,12 @@ class Orchestrator:
         print("Rejected:", result["rejected"])
         print("Backup:", result["backup_directory"])
 
-        # -----------------------------------------------------
-        # 7. DETERMINE FINAL TASK STATUS
-        # -----------------------------------------------------
-
+        # 9. Determine final task status.
         applied = result.get("applied", [])
         rejected = result.get("rejected", [])
 
         if not result.get("success", False):
-
             state.update_status("failed")
-
             state.error = (
                 "Patch application did not complete successfully."
             )
@@ -289,10 +370,7 @@ class Orchestrator:
             )
 
         elif rejected and not applied:
-
-            # Every proposed change was rejected.
             state.update_status("approval_rejected")
-
             state.error = (
                 "The sandbox work was completed, but the user "
                 "rejected all changes to the original project."
@@ -312,10 +390,7 @@ class Orchestrator:
             )
 
         elif rejected and applied:
-
-            # Some changes were approved, others rejected.
             state.update_status("partially_completed")
-
             state.error = (
                 "Some sandbox changes were applied, but "
                 "other changes were rejected by the user."
@@ -329,13 +404,9 @@ class Orchestrator:
                 },
             )
 
-            print(
-                "\nTASK STATUS: PARTIALLY COMPLETED."
-            )
+            print("\nTASK STATUS: PARTIALLY COMPLETED.")
 
         else:
-
-            # All proposed changes were approved and applied.
             state.update_status("completed")
 
             state.add_history(
