@@ -452,17 +452,15 @@ class Orchestrator:
     def _run_developer_workflow(
         self,
         state: AgentState,
+        approval_manager,
     ):
-        """Generate and apply a validated implementation proposal in sandbox."""
+        """Run implementation, evaluation and bounded improvement in sandbox."""
 
         workspace = Path(state.context["sandbox_path"])
-        state.current_step = "Build relevant project context"
 
-        # Use DecisionEngine's public context API. Retrieval remains
-        # centralized in DecisionEngine rather than duplicated here.
-        developer_context = self.decision_engine.build_developer_context(
-            state
-        )
+        state.current_step = "Build relevant project context"
+        developer_context = self.decision_engine.build_developer_context(state)
+
         project_summary = developer_context["project_summary"]
         relevant_files = developer_context["relevant_files"]
         retrieval = developer_context["retrieval"]
@@ -485,6 +483,7 @@ class Orchestrator:
         )
         state.increment_iteration()
         state.context["developer_proposal"] = proposal
+
         state.add_history(
             action="developer_proposal_generated",
             details={
@@ -492,6 +491,7 @@ class Orchestrator:
                 "summary": proposal.get("summary"),
                 "change_count": len(proposal.get("changes", [])),
                 "warnings": proposal.get("warnings", []),
+                "attempt": state.iteration_count,
             },
         )
 
@@ -510,29 +510,136 @@ class Orchestrator:
             )
             return
 
-        state.current_step = "Apply proposal inside sandbox"
-        proposal_executor = self.proposal_executor_factory(str(workspace))
-        execution_result = proposal_executor.execute(proposal)
-        state.context["proposal_execution"] = execution_result
-        state.add_history(
-            action="developer_proposal_execution_completed",
-            details=execution_result,
-        )
+        while True:
+            state.current_step = "Apply implementation proposal inside sandbox"
+            proposal_executor = self.proposal_executor_factory(str(workspace))
+            execution_result = proposal_executor.execute(proposal)
 
-        if not execution_result.get("success", False):
-            state.update_status("failed")
-            state.error = execution_result.get(
-                "message",
-                "Developer proposal could not be applied to the sandbox.",
+            state.context["proposal_execution"] = execution_result
+            state.add_history(
+                action="developer_proposal_execution_completed",
+                details={
+                    "attempt": state.iteration_count,
+                    "result": execution_result,
+                },
             )
-            return
 
-        state.result = proposal.get(
-            "summary",
-            "Implementation proposal applied to the sandbox.",
-        )
-        state.complete_step("Developer proposal applied to sandbox")
-        state.update_status("completed")
+            if not execution_result.get("success", False):
+                state.update_status("failed")
+                state.error = execution_result.get(
+                    "message",
+                    "Developer proposal could not be applied to the sandbox.",
+                )
+                return
+
+            state.result = proposal.get(
+                "summary",
+                "Implementation proposal applied to the sandbox.",
+            )
+            state.complete_step(
+                f"Developer implementation attempt {state.iteration_count}"
+            )
+            state.update_status("completed")
+
+            # Only ACCEPT can reach patch application inside this method.
+            self._finalize_sandbox(state, approval_manager)
+
+            evaluation = state.context.get("evaluation_decision")
+            if not evaluation:
+                return
+
+            decision = evaluation.get("decision")
+            if decision != "IMPROVE":
+                return
+
+            if state.iteration_count >= state.max_iterations:
+                state.update_status("failed")
+                state.error = (
+                    "Maximum developer improvement attempts reached. "
+                    "Unaccepted sandbox changes were not applied."
+                )
+                state.add_history(
+                    action="developer_improvement_limit_reached",
+                    details={
+                        "attempts": state.iteration_count,
+                        "max_iterations": state.max_iterations,
+                        "evaluation_decision": evaluation,
+                    },
+                )
+                return
+
+            improve_method = getattr(
+                self.developer_agent,
+                "improve_implementation",
+                None,
+            )
+            if not callable(improve_method):
+                state.update_status("failed")
+                state.error = (
+                    "Evaluator requested improvement, but DeveloperAgent "
+                    "does not provide improve_implementation(). "
+                    "Sandbox changes were not applied."
+                )
+                state.add_history(
+                    action="developer_improvement_unavailable",
+                    details={"evaluation_decision": evaluation},
+                )
+                return
+
+            # Refresh context to include the latest sandbox implementation.
+            state.update_status("running")
+            state.error = None
+            state.current_step = "Refresh context for implementation improvement"
+            refreshed_context = self.decision_engine.build_developer_context(
+                state
+            )
+
+            state.context["developer_context"] = {
+                "project_summary": refreshed_context["project_summary"],
+                "relevant_file_count": len(
+                    refreshed_context["relevant_files"]
+                ),
+                "retrieval": refreshed_context["retrieval"],
+            }
+
+            state.increment_iteration()
+            state.current_step = "Generate improved implementation proposal"
+            proposal = improve_method(
+                objective=state.objective,
+                previous_proposal=proposal,
+                test_results=state.context["test_results"],
+                quality_results=state.context["quality_results"],
+                project_context=refreshed_context["project_summary"],
+                relevant_files=refreshed_context["relevant_files"],
+            )
+
+            state.context["developer_proposal"] = proposal
+            state.add_history(
+                action="developer_improvement_proposal_generated",
+                details={
+                    "attempt": state.iteration_count,
+                    "status": proposal.get("status"),
+                    "summary": proposal.get("summary"),
+                    "change_count": len(proposal.get("changes", [])),
+                    "warnings": proposal.get("warnings", []),
+                    "previous_evaluation": evaluation,
+                },
+            )
+
+            if proposal["status"] == "needs_clarification":
+                state.result = proposal.get(
+                    "summary",
+                    "DeveloperAgent needs clarification to improve the implementation.",
+                )
+                state.update_status("needs_clarification")
+                state.add_history(
+                    action="developer_improvement_clarification_required",
+                    details={
+                        "summary": state.result,
+                        "reasoning": proposal.get("reasoning", ""),
+                    },
+                )
+                return
 
     # ---------------------------------------------------------
     # MAIN TASK EXECUTION
@@ -592,14 +699,10 @@ class Orchestrator:
             # DeveloperAgent is an alternate implementation path. The legacy
             # dynamic tool loop remains unchanged when it is not configured.
             if self.developer_agent is not None:
-                self._run_developer_workflow(state)
-
-                if state.status == "completed":
-                    self._finalize_sandbox(
-                        state,
-                        active_approval_manager,
-                    )
-
+                self._run_developer_workflow(
+                    state,
+                    active_approval_manager,
+                )
                 return state
 
             # 3. Dynamic decision loop.
