@@ -1,3 +1,4 @@
+import inspect
 import json
 import time
 import uuid
@@ -445,6 +446,30 @@ class Orchestrator:
                 "All approved changes were applied."
             )
 
+    def _invoke_with_optional_state(self, method, state, **kwargs):
+        """Call an agent method with AgentState when its signature supports it.
+
+        This keeps compatibility with existing test doubles and integrations
+        whose methods do not accept a ``state`` keyword argument.
+        """
+        try:
+            parameters = inspect.signature(method).parameters
+        except (TypeError, ValueError):
+            return method(**kwargs)
+
+        supports_state = (
+            "state" in parameters
+            or any(
+                parameter.kind == inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters.values()
+            )
+        )
+
+        if supports_state:
+            kwargs["state"] = state
+
+        return method(**kwargs)
+
     # ---------------------------------------------------------
     # DEVELOPER AGENT WORKFLOW
     # ---------------------------------------------------------
@@ -476,7 +501,9 @@ class Orchestrator:
         )
 
         state.current_step = "Generate implementation proposal"
-        proposal = self.developer_agent.generate_implementation(
+        proposal = self._invoke_with_optional_state(
+            self.developer_agent.generate_implementation,
+            state,
             objective=state.objective,
             project_context=project_summary,
             relevant_files=relevant_files,
@@ -604,7 +631,9 @@ class Orchestrator:
 
             state.increment_iteration()
             state.current_step = "Generate improved implementation proposal"
-            proposal = improve_method(
+            proposal = self._invoke_with_optional_state(
+                improve_method,
+                state,
                 objective=state.objective,
                 previous_proposal=proposal,
                 test_results=state.context["test_results"],
