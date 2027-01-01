@@ -1,4 +1,3 @@
-
 import difflib
 import hashlib
 import os
@@ -12,6 +11,7 @@ class PatchManager:
     EXCLUDED_DIRS = {
         ".git",
         "__pycache__",
+        ".pytest_cache",
         "node_modules",
         ".venv",
         "venv",
@@ -70,7 +70,10 @@ class PatchManager:
 
             relative = path.relative_to(root)
 
-            if any(part.lower() in self.EXCLUDED_DIRS for part in relative.parts):
+            if any(
+                part.lower() in self.EXCLUDED_DIRS
+                for part in relative.parts
+            ):
                 continue
 
             resolved = path.resolve(strict=True)
@@ -99,8 +102,10 @@ class PatchManager:
         ):
             raise PermissionError("Invalid relative file path.")
 
-        if any(part.lower() in PatchManager.EXCLUDED_DIRS
-               for part in relative.parts):
+        if any(
+            part.lower() in PatchManager.EXCLUDED_DIRS
+            for part in relative.parts
+        ):
             raise PermissionError("Excluded directory.")
 
         name = relative.name.lower()
@@ -115,7 +120,11 @@ class PatchManager:
 
         return relative
 
-    def _safe_file_path(self, root: Path, relative_path: str) -> Path:
+    def _safe_file_path(
+        self,
+        root: Path,
+        relative_path: str,
+    ) -> Path:
         relative = self._validate_relative_path(relative_path)
         target = root / relative
 
@@ -172,6 +181,7 @@ class PatchManager:
                 self._hash_file(original_file)
                 if original_file else None
             )
+
             sandbox_hash = (
                 self._hash_file(sandbox_file)
                 if sandbox_file else None
@@ -179,10 +189,13 @@ class PatchManager:
 
             if original_file is None:
                 status = "added"
+
             elif sandbox_file is None:
                 status = "deleted"
+
             elif original_hash != sandbox_hash:
                 status = "modified"
+
             else:
                 continue
 
@@ -209,25 +222,32 @@ class PatchManager:
                 "Original and sandbox paths must be directories."
             )
 
-        original_file = self._safe_file_path(original, relative_path)
-        sandbox_file = self._safe_file_path(sandbox, relative_path)
+        original_file = self._safe_file_path(
+            original,
+            relative_path,
+        )
+
+        sandbox_file = self._safe_file_path(
+            sandbox,
+            relative_path,
+        )
 
         if not original_file.exists() and not sandbox_file.exists():
             raise FileNotFoundError(relative_path)
 
         try:
             original_lines = (
-                original_file.read_text(encoding="utf-8").splitlines(
-                    keepends=True
-                )
+                original_file.read_text(
+                    encoding="utf-8"
+                ).splitlines(keepends=True)
                 if original_file.exists()
                 else []
             )
 
             sandbox_lines = (
-                sandbox_file.read_text(encoding="utf-8").splitlines(
-                    keepends=True
-                )
+                sandbox_file.read_text(
+                    encoding="utf-8"
+                ).splitlines(keepends=True)
                 if sandbox_file.exists()
                 else []
             )
@@ -285,13 +305,17 @@ class PatchManager:
             )
 
         if original == sandbox:
-            raise ValueError("Original and sandbox cannot be the same.")
+            raise ValueError(
+                "Original and sandbox cannot be the same."
+            )
 
         if approval_manager is None:
-            raise ValueError("Human approval manager is required.")
+            raise ValueError(
+                "Human approval manager is required."
+            )
 
-        # Preflight: verify every source and destination before asking
-        # for approval or modifying anything.
+        # Preflight: verify every source and destination before
+        # asking for approval or modifying anything.
         operations = []
 
         for change in changes:
@@ -299,22 +323,33 @@ class PatchManager:
             status = change["status"]
 
             if status not in {"added", "modified", "deleted"}:
-                raise ValueError(f"Unsupported patch status: {status}")
+                raise ValueError(
+                    f"Unsupported patch status: {status}"
+                )
 
             original_file = self._safe_file_path(
-                original, relative_path
-            )
-            sandbox_file = self._safe_file_path(
-                sandbox, relative_path
+                original,
+                relative_path,
             )
 
-            expected_original_hash = change.get("original_hash")
-            expected_sandbox_hash = change.get("sandbox_hash")
+            sandbox_file = self._safe_file_path(
+                sandbox,
+                relative_path,
+            )
+
+            expected_original_hash = change.get(
+                "original_hash"
+            )
+
+            expected_sandbox_hash = change.get(
+                "sandbox_hash"
+            )
 
             if status == "added":
                 if original_file.exists():
                     raise RuntimeError(
-                        f"Conflict: destination already exists: {relative_path}"
+                        "Conflict: destination already exists: "
+                        f"{relative_path}"
                     )
 
                 if not sandbox_file.is_file():
@@ -322,36 +357,60 @@ class PatchManager:
                         f"Sandbox source missing: {relative_path}"
                     )
 
-                if self._hash_file(sandbox_file) != expected_sandbox_hash:
+                if (
+                    self._hash_file(sandbox_file)
+                    != expected_sandbox_hash
+                ):
                     raise RuntimeError(
-                        f"Sandbox changed after comparison: {relative_path}"
+                        "Sandbox changed after comparison: "
+                        f"{relative_path}"
                     )
 
             elif status == "modified":
-                if not original_file.is_file() or not sandbox_file.is_file():
+                if (
+                    not original_file.is_file()
+                    or not sandbox_file.is_file()
+                ):
                     raise RuntimeError(
-                        f"Conflict: expected files missing: {relative_path}"
+                        "Conflict: expected files missing: "
+                        f"{relative_path}"
                     )
 
-                if self._hash_file(original_file) != expected_original_hash:
+                if (
+                    self._hash_file(original_file)
+                    != expected_original_hash
+                ):
                     raise RuntimeError(
-                        f"Original file changed after comparison: {relative_path}"
+                        "Original file changed after comparison: "
+                        f"{relative_path}"
                     )
 
-                if self._hash_file(sandbox_file) != expected_sandbox_hash:
+                if (
+                    self._hash_file(sandbox_file)
+                    != expected_sandbox_hash
+                ):
                     raise RuntimeError(
-                        f"Sandbox changed after comparison: {relative_path}"
+                        "Sandbox changed after comparison: "
+                        f"{relative_path}"
                     )
 
             elif status == "deleted":
-                if not original_file.is_file() or sandbox_file.exists():
+                if (
+                    not original_file.is_file()
+                    or sandbox_file.exists()
+                ):
                     raise RuntimeError(
-                        f"Conflict: unexpected file state: {relative_path}"
+                        "Conflict: unexpected file state: "
+                        f"{relative_path}"
                     )
 
-                if self._hash_file(original_file) != expected_original_hash:
+                if (
+                    self._hash_file(original_file)
+                    != expected_original_hash
+                ):
                     raise RuntimeError(
-                        f"Original file changed after comparison: {relative_path}"
+                        "Original file changed after comparison: "
+                        f"{relative_path}"
                     )
 
             operations.append({
@@ -382,13 +441,17 @@ class PatchManager:
             return {
                 "success": True,
                 "applied": [],
-                "rejected": [item["path"] for item in operations],
+                "rejected": [
+                    item["path"] for item in operations
+                ],
                 "backup_directory": None,
             }
 
         # Backups are stored outside the original project.
         backup_directory = (
-            sandbox.parent / ".sage_backups" / uuid.uuid4().hex
+            sandbox.parent
+            / ".sage_backups"
+            / uuid.uuid4().hex
         )
 
         if backup_directory.is_relative_to(original):
@@ -396,7 +459,10 @@ class PatchManager:
                 "Backup directory must be outside the original project."
             )
 
-        backup_directory.mkdir(parents=True, exist_ok=False)
+        backup_directory.mkdir(
+            parents=True,
+            exist_ok=False,
+        )
 
         applied = []
 
@@ -404,6 +470,7 @@ class PatchManager:
             for operation in approved:
                 relative_path = operation["path"]
                 status = operation["status"]
+
                 original_file = operation["original_file"]
                 sandbox_file = operation["sandbox_file"]
 
@@ -411,13 +478,22 @@ class PatchManager:
 
                 if status in {"modified", "deleted"}:
                     backup_file.parent.mkdir(
-                        parents=True, exist_ok=True
+                        parents=True,
+                        exist_ok=True,
                     )
-                    shutil.copy2(original_file, backup_file)
+
+                    shutil.copy2(
+                        original_file,
+                        backup_file,
+                    )
 
                 if status in {"added", "modified"}:
                     content = sandbox_file.read_bytes()
-                    self._atomic_write(original_file, content)
+
+                    self._atomic_write(
+                        original_file,
+                        content,
+                    )
 
                 elif status == "deleted":
                     original_file.unlink()
@@ -429,14 +505,20 @@ class PatchManager:
 
             for operation in reversed(applied):
                 original_file = operation["original_file"]
-                backup_file = backup_directory / operation["path"]
+
+                backup_file = (
+                    backup_directory / operation["path"]
+                )
 
                 try:
                     if operation["status"] == "added":
                         if original_file.exists():
                             original_file.unlink()
 
-                    elif operation["status"] in {"modified", "deleted"}:
+                    elif operation["status"] in {
+                        "modified",
+                        "deleted",
+                    }:
                         if backup_file.is_file():
                             self._atomic_write(
                                 original_file,
@@ -456,7 +538,9 @@ class PatchManager:
 
         return {
             "success": True,
-            "applied": [item["path"] for item in applied],
+            "applied": [
+                item["path"] for item in applied
+            ],
             "rejected": [
                 item["path"]
                 for item in operations
