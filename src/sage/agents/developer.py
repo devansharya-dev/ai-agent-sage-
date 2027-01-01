@@ -1,4 +1,5 @@
 
+import inspect
 import json
 from pathlib import PurePosixPath, PureWindowsPath
 from collections.abc import Mapping
@@ -18,6 +19,33 @@ class DeveloperAgent:
 
         self.llm = llm
         self.prompts = DeveloperPrompts()
+
+    def _generate(self, prompt: str, state=None) -> str:
+        """
+        Generate an LLM response.
+
+        Pass AgentState when the LLM supports it.
+        Preserve compatibility with existing fake LLM clients.
+        """
+        generate = self.llm.generate
+
+        try:
+            parameters = inspect.signature(generate).parameters
+        except (TypeError, ValueError):
+            return generate(prompt)
+
+        supports_state = (
+            "state" in parameters
+            or any(
+                parameter.kind == inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters.values()
+            )
+        )
+
+        if state is not None and supports_state:
+            return generate(prompt, state=state)
+
+        return generate(prompt)
 
     def _parse_response(self, response: str) -> dict:
 
@@ -179,6 +207,7 @@ class DeveloperAgent:
         objective: str,
         project_context: dict | None = None,
         relevant_files: list | None = None,
+        state=None,
     ) -> dict:
 
         prompt = self.prompts.build_implementation_prompt(
@@ -187,7 +216,7 @@ class DeveloperAgent:
             relevant_files=relevant_files,
         )
 
-        response = self.llm.generate(prompt)
+        response = self._generate(prompt, state)
 
         proposal = self._parse_response(response)
 
@@ -201,10 +230,11 @@ class DeveloperAgent:
         quality_results: dict,
         project_context: dict | None = None,
         relevant_files: list | None = None,
+        state=None,
     ) -> dict:
         """
-        Generate a corrected implementation using previous evaluation
-        feedback. The returned proposal is validated before use.
+        Generate a corrected implementation using evaluation feedback.
+        The returned proposal is validated before use.
         """
 
         prompt = self.prompts.build_improvement_prompt(
@@ -216,7 +246,7 @@ class DeveloperAgent:
             relevant_files=relevant_files,
         )
 
-        response = self.llm.generate(prompt)
+        response = self._generate(prompt, state)
 
         proposal = self._parse_response(response)
 
@@ -227,6 +257,7 @@ class DeveloperAgent:
         objective: str,
         code: str,
         file_path: str,
+        state=None,
     ) -> dict:
 
         safe_path = self._validate_path(file_path)
@@ -237,7 +268,7 @@ class DeveloperAgent:
             file_path=safe_path,
         )
 
-        response = self.llm.generate(prompt)
+        response = self._generate(prompt, state)
 
         result = self._parse_response(response)
 
